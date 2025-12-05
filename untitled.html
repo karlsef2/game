@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Pixel Runner — Mini Game</title>
+  <style>
+    :root{--bg:#0b1020;--panel:#0f1724;--ui:#e6eef6}
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0}
+    body{display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,#071027,#071017);font-family:system-ui,Segoe UI,Roboto,Arial;color:var(--ui)}
+    .wrap{width:min(980px,96vw);display:flex;gap:20px;align-items:flex-start}
+    .game-card{background:linear-gradient(180deg,rgba(255,255,255,0.02),rgba(255,255,255,0.01));padding:14px;border-radius:12px;box-shadow:0 8px 30px rgba(2,6,23,0.6)}
+    canvas{display:block;background:#6ad1ff;border-radius:6px}
+    .sidebar{width:260px;display:flex;flex-direction:column;gap:12px}
+    .title{font-weight:700;margin:0 0 6px 0}
+    .stat{background:rgba(255,255,255,0.03);padding:8px;border-radius:8px}
+    .controls{display:flex;gap:8px;flex-wrap:wrap}
+    .btn{background:transparent;border:1px solid rgba(255,255,255,0.06);padding:8px 10px;border-radius:8px;color:inherit;cursor:pointer}
+    .mobile-ctrl{display:none;position:fixed;left:50%;transform:translateX(-50%);bottom:18px;gap:12px}
+    .pad{background:rgba(0,0,0,0.25);backdrop-filter:blur(4px);padding:10px;border-radius:12px;display:flex;gap:8px}
+    .pad button{width:56px;height:56px;border-radius:10px;border:none;color:white;font-weight:700;font-size:18px}
+    @media (max-width:900px){
+      .wrap{flex-direction:column;align-items:center}
+      .mobile-ctrl{display:flex}
+      .sidebar{width:100%;max-width:520px}
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="game-card">
+      <canvas id="screen" width="320" height="180"></canvas>
+    </div>
+
+    <aside class="sidebar game-card">
+      <h2 class="title">Pixel Runner</h2>
+      <div class="stat">Score: <strong id="score">0</strong></div>
+      <div class="stat">Lives: <strong id="lives">3</strong></div>
+      <div class="stat">Level: <strong id="level">1</strong></div>
+      <div style="height:6px"></div>
+      <div>Kontrol: <br>Keyboard: ← → untuk bergerak, ↑ atau spasi untuk lompat.</div>
+      <div class="controls">
+        <button class="btn" id="startBtn">Mulai / Mulai Ulang</button>
+        <button class="btn" id="muteBtn">Bisu</button>
+      </div>
+      <div style="flex:1"></div>
+      <div style="font-size:13px;color:rgba(255,255,255,0.6)">Dibuat dengan ❤️ — pixel art sederhana, no external assets.</div>
+    </aside>
+  </div>
+
+  <div class="mobile-ctrl pad" id="mobilePad">
+    <button id="leftBtn">◀</button>
+    <button id="jumpBtn">▲</button>
+    <button id="rightBtn">▶</button>
+  </div>
+
+  <script>
+    // Pixel Runner — Single file HTML/CSS/JS
+    const canvas = document.getElementById('screen');
+    const ctx = canvas.getContext('2d');
+    // We'll render to a tiny virtual resolution and scale up to keep crisp pixels
+    const V_W = 160; // virtual width
+    const V_H = 90;  // virtual height
+    let pixelScale = Math.floor(Math.min(canvas.width / V_W, canvas.height / V_H));
+
+    // Turn off smoothing for crisp pixels
+    ctx.imageSmoothingEnabled = false;
+
+    // Game state
+    let score = 0, lives = 3, level = 1;
+    const scoreEl = document.getElementById('score');
+    const livesEl = document.getElementById('lives');
+    const levelEl = document.getElementById('level');
+    const startBtn = document.getElementById('startBtn');
+    const muteBtn = document.getElementById('muteBtn');
+
+    // Input
+    const keys = {};
+    window.addEventListener('keydown', e=>{ keys[e.key] = true; if(['ArrowUp',' '].includes(e.key)) e.preventDefault(); });
+    window.addEventListener('keyup', e=>{ keys[e.key] = false; });
+
+    // Mobile buttons
+    const leftBtn = document.getElementById('leftBtn');
+    const rightBtn = document.getElementById('rightBtn');
+    const jumpBtn = document.getElementById('jumpBtn');
+    leftBtn.addEventListener('touchstart',()=>keys['ArrowLeft']=true); leftBtn.addEventListener('touchend',()=>keys['ArrowLeft']=false);
+    rightBtn.addEventListener('touchstart',()=>keys['ArrowRight']=true); rightBtn.addEventListener('touchend',()=>keys['ArrowRight']=false);
+    jumpBtn.addEventListener('touchstart',()=>keys['ArrowUp']=true); jumpBtn.addEventListener('touchend',()=>keys['ArrowUp']=false);
+
+    // Simple sound generator using WebAudio (short beeps)
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    let audioCtx = null; let muted = false;
+    function beep(freq=440, time=0.08){ if(muted) return; if(!audioCtx) audioCtx = new AudioCtx(); const o = audioCtx.createOscillator(); const g = audioCtx.createGain(); o.connect(g); g.connect(audioCtx.destination); o.type='square'; o.frequency.value = freq; g.gain.value=0.08; o.start(); g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + time); o.stop(audioCtx.currentTime + time); }
+
+    muteBtn.addEventListener('click', ()=>{ muted = !muted; muteBtn.textContent = muted ? 'Suara' : 'Bisu'; });
+
+    // World: platforms and pickups
+    function createLevel(n){
+      // Simple procedural platforms; increases difficulty a bit
+      const platforms = [];
+      const coins = [];
+      // ground
+      platforms.push({x:0,y:V_H-8,w:V_W,h:8});
+      // random platforms
+      const count = 5 + n;
+      for(let i=0;i<count;i++){
+        const w = 12 + Math.floor(Math.random()*18);
+        const x = Math.floor(Math.random()*(V_W - w - 4)) + 2;
+        const y = Math.floor(Math.random()*(V_H - 30)) + 12;
+        platforms.push({x,y,w,h:4});
+        // coin above some platforms
+        if(Math.random() < 0.7){ coins.push({x: x + Math.floor(w/2), y: y - 6, collected:false}); }
+      }
+      // moving enemy
+      const enemies = [];
+      for(let i=0;i<Math.min(3, 1 + Math.floor(n/2)); i++){
+        const px = Math.floor(Math.random()*(V_W-20))+10;
+        enemies.push({x:px,y:V_H-12,w:6,h:6,vx: (Math.random()<0.5?-0.4:0.4)});
+      }
+      return {platforms,coins,enemies};
+    }
+
+    // Player
+    const player = {x:12,y:V_H-20,w:6,h:8,vx:0,vy:0,onGround:false,blink:0};
+
+    let world = createLevel(level);
+    let running = false;
+
+    function resetGame(){ score = 0; lives = 3; level = 1; world = createLevel(level); respawn(); updateUI(); }
+    function respawn(){ player.x = 8; player.y = V_H-20; player.vx=0; player.vy=0; player.onGround=false; }
+
+    function updateUI(){ scoreEl.textContent = score; livesEl.textContent = lives; levelEl.textContent = level; }
+
+    function rectsOverlap(a,b){ return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+
+    // Physics & game loop
+    const GRAV = 0.28; const FRICTION = 0.86; const MAX_FALL = 6;
+    let lastTime = 0;
+
+    function update(dt){
+      // Input
+      const left = keys['ArrowLeft'] || keys['a'];
+      const right = keys['ArrowRight'] || keys['d'];
+      const jump = keys['ArrowUp'] || keys[' '];
+
+      if(left) player.vx -= 0.18;
+      if(right) player.vx += 0.18;
+      player.vx *= FRICTION;
+      if(Math.abs(player.vx) < 0.01) player.vx = 0;
+
+      // Jump
+      if(jump && player.onGround){ player.vy = -5.2; player.onGround = false; beep(880,0.06); }
+
+      // gravity
+      player.vy += GRAV; if(player.vy > MAX_FALL) player.vy = MAX_FALL;
+
+      // Move horizontally and check collisions
+      player.x += player.vx;
+      // clamp to world
+      if(player.x < 0) player.x = 0; if(player.x + player.w > V_W) player.x = V_W - player.w;
+
+      // Vertical
+      player.y += player.vy;
+      player.onGround = false;
+      // check collision with platforms
+      for(const p of world.platforms){
+        const plat = {x:p.x,y:p.y,w:p.w,h:p.h};
+        if(rectsOverlap(player, plat)){
+          // simple collision resolution: if player was above, place on top
+          if(player.vy > 0 && (player.y + player.h - player.vy) <= plat.y){
+            player.y = plat.y - player.h; player.vy = 0; player.onGround = true;
+          } else if(player.vy < 0 && (player.y - player.vy) >= (plat.y + plat.h)){
+            // hit head
+            player.y = plat.y + plat.h; player.vy = 0;
+          } else {
+            // horizontal push
+            if(player.x < plat.x) player.x = plat.x - player.w; else player.x = plat.x + plat.w;
+            player.vx = 0;
+          }
+        }
+      }
+
+      // Coins
+      for(const c of world.coins){ if(!c.collected){ const coinRect = {x:c.x-2,y:c.y-2,w:4,h:4}; if(rectsOverlap(player,coinRect)){ c.collected = true; score += 10; beep(1200,0.06); } } }
+
+      // Enemies move and collide
+      for(const e of world.enemies){ e.x += e.vx; if(e.x < 2 || e.x + e.w > V_W-2) e.vx *= -1; const er = {x:e.x,y:e.y,w:e.w,h:e.h}; if(rectsOverlap(player,er)){
+          // if player falling onto enemy -> stomp
+          if(player.vy > 1){ score += 20; e.x = -100; player.vy = -3; beep(600,0.06); }
+          else { // take damage
+            loseLife();
+          }
+        }
+      }
+
+      // level complete when all coins collected
+      if(world.coins.every(c=>c.collected)){
+        level++;
+        world = createLevel(level);
+        respawn(); beep(1400,0.12);
+      }
+
+      // fell out
+      if(player.y > V_H + 20) loseLife();
+
+      // small blink timer
+      if(player.blink > 0) player.blink -= dt;
+    }
+
+    function loseLife(){ lives--; beep(160,0.18); if(lives <= 0){ running = false; alert(`Game over! Skor: ${score}`); resetGame(); } else { respawn(); } updateUI(); }
+
+    function draw(){
+      // scale to fill canvas centered while keeping integer pixel scaling
+      const scale = Math.floor(Math.min(canvas.width / V_W, canvas.height / V_H));
+      const viewW = V_W * scale, viewH = V_H * scale;
+      const offsetX = Math.floor((canvas.width - viewW)/2);
+      const offsetY = Math.floor((canvas.height - viewH)/2);
+
+      // clear
+      ctx.fillStyle = '#6ad1ff'; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+      // draw at virtual resolution to an offscreen scaled block (we just draw scaled rectangles)
+      ctx.save();
+      ctx.translate(offsetX, offsetY);
+      ctx.scale(scale, scale);
+      // background ground tint
+      // platforms
+      for(const p of world.platforms){ drawRect(p.x,p.y,p.w,p.h,'#5b3a20'); }
+      // coins
+      for(const c of world.coins){ if(!c.collected) drawRect(c.x-2,c.y-2,4,4,'#ffd54a'); }
+      // enemies
+      for(const e of world.enemies){ drawRect(e.x,e.y,e.w,e.h,'#8b0000'); }
+      // player (simple pixel sprite)
+      // body
+      drawRect(Math.floor(player.x), Math.floor(player.y), player.w, player.h, '#0b2136');
+      // face / eye
+      drawRect(Math.floor(player.x)+1, Math.floor(player.y)+2, 1,1, '#fff');
+
+      ctx.restore();
+    }
+
+    function drawRect(x,y,w,h,color){ ctx.fillStyle = color; ctx.fillRect(x, y, w, h); }
+
+    function loop(ts){ if(!lastTime) lastTime = ts; const dt = Math.min(0.032, (ts - lastTime)/1000); lastTime = ts;
+      if(running){ update(dt); draw(); updateUI(); }
+      requestAnimationFrame(loop);
+    }
+
+    // start
+    startBtn.addEventListener('click', ()=>{ running = true; resetGame(); });
+
+    // init canvas size responsively
+    function resizeCanvas(){ const ratio = window.devicePixelRatio || 1; canvas.width = Math.floor(Math.min(1280, window.innerWidth*0.6)); canvas.height = Math.floor(canvas.width * 9 / 16); if(canvas.width < 320) { canvas.width = 320; canvas.height = 180; } ctx.imageSmoothingEnabled = false; }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    // start the RAF loop
+    requestAnimationFrame(loop);
+
+    // small autoplay start: show instructions until user starts
+    // expose some dev shortcuts
+    window.__GAME = {resetGame, respawn, world, player};
+  </script>
+</body>
+</html>
